@@ -88,7 +88,7 @@ final class Glass {
                         boolean on = effect == 5 && !((Boolean) mIsAod.invoke(null, type)).booleanValue();
                         Object was = v.getTag(TAG_ON);
                         v.setTag(TAG_ON, on ? Boolean.TRUE : Boolean.FALSE);
-                        if (on && !Cfg.frost) {
+                        if (on && !(Cfg.frost && !Fx.aodMode)) {
                             p.setResult(null);
                             mClear.invoke(null, v);
                         }
@@ -115,7 +115,7 @@ final class Glass {
             XposedBridge.hookMethod(mbu.getMethod("setGlassEffectMethod", View.class, float[].class), new XC_MethodHook() {
                 protected void beforeHookedMethod(MethodHookParam p) {
                     p.setResult(null);
-                    if (!Cfg.frost || Fx.glass()) return;
+                    if (!(Cfg.frost && !Fx.aodMode) || Fx.glass() || aod(p.args[0], null)) return;
                     try {
                         View v = (View) p.args[0];
                         if (v == null) return;
@@ -130,13 +130,13 @@ final class Glass {
             // sem o fosco: nenhum caminho põe um número com vidro no modo de mistura
             XposedBridge.hookMethod(mbu.getMethod("setMiViewBlurMode", View.class, int.class), new XC_MethodHook() {
                 protected void beforeHookedMethod(MethodHookParam p) {
-                    if (Cfg.frost || Fx.glass() || !(p.args[0] instanceof View) || !tvCls.isInstance(p.args[0])) return;
+                    if ((Cfg.frost && !Fx.aodMode) || Fx.glass() || !(p.args[0] instanceof View) || !tvCls.isInstance(p.args[0]) || aod(p.args[0], null)) return;
                     if (((Integer) p.args[1]).intValue() != 0 && wanted((View) p.args[0])) p.args[1] = ZERO;
                 }
             });
             XC_MethodHook noBlend = new XC_MethodHook() {
                 protected void beforeHookedMethod(MethodHookParam p) {
-                    if (Cfg.frost || Fx.glass() || p.args.length == 0 || !(p.args[0] instanceof View) || !tvCls.isInstance(p.args[0])) return;
+                    if ((Cfg.frost && !Fx.aodMode) || Fx.glass() || p.args.length == 0 || !(p.args[0] instanceof View) || !tvCls.isInstance(p.args[0]) || aod(p.args[0], null)) return;
                     if (wanted((View) p.args[0])) p.setResult(null);
                 }
             };
@@ -147,13 +147,33 @@ final class Glass {
             XposedBridge.hookMethod(mBlend, noBlend);
             XposedBridge.hookMethod(tv.getDeclaredMethod("onDraw", Canvas.class), new XC_MethodHook() {
                 protected void beforeHookedMethod(MethodHookParam p) {
-                    before((View) p.thisObject);
+                    if (!aod(p.thisObject, null)) before((View) p.thisObject);
                 }
             });
             log("vidro: sem o vidro nativo (cor sólida, ou fosco com o ajuste ligado)");
         } catch (Throwable t) {
             log("vidro indisponível: " + t);
         }
+    }
+
+    /**
+     * Relógio no modo AOD (o que a extensão monta na tela sempre ativa): a própria biblioteca cuida
+     * dele, sem os efeitos da extensão (eles enxergavam o papel de parede atrás da tela apagada).
+     */
+    static boolean aod(Object v, Object[] args) {
+        try {
+            for (Object o = v; o instanceof View; o = ((View) o).getParent())
+                if (((View) o).getTag(Clocks.TAG_AOD) != null) return true;
+            if (args != null && mDisplay != null && mIsAod != null) {
+                for (Object a : args) {
+                    if (a == null || !mDisplay.getDeclaringClass().isInstance(a)) continue;
+                    int type = ((Integer) mDisplay.invoke(a)).intValue();
+                    if (((Boolean) mIsAod.invoke(null, type)).booleanValue()) return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     static void frost(View v) throws Exception {
@@ -208,18 +228,18 @@ final class Glass {
                 if (mHandle != null) try { mHandle.invoke(v); } catch (Throwable ignored) {}
             }
             boolean want = wanted(v);
-            if (Cfg.frost && want && v.getTag(TAG_FROST) == null) {
+            if ((Cfg.frost && !Fx.aodMode) && want && v.getTag(TAG_FROST) == null) {
                 // a biblioteca não chamou o vidro neste número: aplica a mistura aqui mesmo
                 v.setTag(TAG_FROST, Boolean.TRUE);
                 frost(v);
                 if (frostLogs++ < 6) log("vidro fosco no desenho de " + name(v));
             } else if (!want && v.getTag(TAG_FROST) != null) v.setTag(TAG_FROST, null);
-            if (!Cfg.frost && want && v.getTag(TAG_CLEARED) == null) {
+            if (!(Cfg.frost && !Fx.aodMode) && want && v.getTag(TAG_CLEARED) == null) {
                 // já estava no modo de mistura antes de entrar no relógio: volta ao normal
                 v.setTag(TAG_CLEARED, Boolean.TRUE);
                 v.setTag(TAG_FROST, null);
                 try { mClear.invoke(null, v); } catch (Throwable ignored) {}
-            } else if ((!want || Cfg.frost) && v.getTag(TAG_CLEARED) != null) v.setTag(TAG_CLEARED, null);
+            } else if ((!want || (Cfg.frost && !Fx.aodMode)) && v.getTag(TAG_CLEARED) != null) v.setTag(TAG_CLEARED, null);
         } catch (Throwable t) {
             if (logs++ < 10) log("vidro (desenho): " + t);
         }

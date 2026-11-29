@@ -80,6 +80,8 @@ final class Clocks {
             });
             bridges();
             Aod.plugin();
+            Aod.watchCommands(cl);
+            watchToAod(cl);
             Fx.captureEarly();
             log("bloqueio preparado");
         } catch (Throwable t) {
@@ -161,7 +163,9 @@ final class Clocks {
                     View mine = (View) g.getTag(TAG);
                     if (mine == null) return true;
                     hideOthers(g, mine);
-                    aodState(mine, aodNow(g));
+                    boolean aodOn = aodNow(g);
+                    if (!aodOn) Aod.remember(mine);
+                    aodState(mine, aodOn && Aod.hideLock());
                     depthLayer(g, mine);
                 } catch (Throwable ignored) {
                 }
@@ -177,7 +181,8 @@ final class Clocks {
                 f.addAction(android.content.Intent.ACTION_USER_PRESENT);
                 g.getContext().getApplicationContext().registerReceiver(new android.content.BroadcastReceiver() {
                     public void onReceive(Context c, android.content.Intent i) {
-                        boolean off = android.content.Intent.ACTION_SCREEN_OFF.equals(i.getAction());
+                        if (!android.content.Intent.ACTION_SCREEN_OFF.equals(i.getAction())) Aod.screenOn();
+                        boolean off = android.content.Intent.ACTION_SCREEN_OFF.equals(i.getAction()) && Aod.hideLock();
                         for (ViewGroup x : containers.keySet()) {
                             View mine = (View) x.getTag(TAG);
                             if (mine != null) aodState(mine, off);
@@ -299,12 +304,103 @@ final class Clocks {
         }
     }
 
+    /** O AOD montou/desmontou a tela: decide de novo quem mostra o relógio. */
+    static void aodRefresh() {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            public void run() {
+                for (ViewGroup x : containers.keySet()) {
+                    View mine = (View) x.getTag(TAG);
+                    if (mine != null) aodState(mine, aodNow(x) && Aod.hideLock());
+                }
+            }
+        });
+    }
+
+    /** Algum relógio da extensão (All in One) está montado no bloqueio. */
+    static boolean ownShown() {
+        for (ViewGroup x : containers.keySet()) {
+            View mine = (View) x.getTag(TAG);
+            if (mine != null && x.isAttachedToWindow()) return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ bloqueio → AOD (All in One)
+
+    static int toAodLogs;
+
+    /**
+     * Ao apagar a tela no bloqueio, o SystemUI anima o relógio do bloqueio para o AOD
+     * (AnimationHelper.doAnimationToAod) e ele continua sendo o relógio da tela até o AOD assumir.
+     * O HOS3 não tem essa animação para o All in One: o nosso ficava com o tamanho do bloqueio, com
+     * o material (que enxerga o papel de parede) e por cima das notificações do AOD. Aqui ele vai
+     * para o tamanho/peso que a própria biblioteca calcula para o AOD e fica em cor sólida, como o
+     * do AOD; ao acordar, volta.
+     */
+    static void watchToAod(ClassLoader cl) {
+        try {
+            Class<?> ah = cl.loadClass("com.android.keyguard.clock.animation.AnimationHelper");
+            int n = 0;
+            for (Method m : ah.getDeclaredMethods()) {
+                Class<?>[] t = m.getParameterTypes();
+                if (!m.getName().equals("doAnimationToAod") || t.length < 1 || t[0] != boolean.class) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    protected void afterHookedMethod(MethodHookParam p) {
+                        final boolean to = (Boolean) p.args[0];
+                        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() { public void run() { toAod(to); } });
+                    }
+                });
+                n++;
+            }
+            log("AOD: animação bloqueio → AOD acompanhada (" + n + " ganchos)");
+        } catch (Throwable t) {
+            log("AOD: sem a animação bloqueio → AOD: " + t);
+        }
+    }
+
+    static void toAod(boolean to) {
+        Fx.aodMode(to);
+        for (ViewGroup g : containers.keySet()) {
+            Object b = g.getTag(TAG);
+            if (!(b instanceof FrameLayout)) continue;
+            FrameLayout box = (FrameLayout) b;
+            Sq q = sq(box);
+            try {
+                if (to) {
+                    View hour = (View) box.getTag(TAG_HOUR);
+                    Object info = clockViewCls.getMethod("getClockStyleInfo").invoke(hour);
+                    Method mr = null;
+                    for (Class<?> k = info.getClass(); k != null && mr == null; k = k.getSuperclass())
+                        try { mr = k.getDeclaredMethod("getAllInOneAodLinkedResult", Context.class); } catch (NoSuchMethodException ignored) {}
+                    if (mr == null) continue;
+                    mr.setAccessible(true);
+                    Object r = mr.invoke(info, hour.getContext());
+                    if (r == null) continue;
+                    q.aodW = r.getClass().getField("aodWidthPx").getInt(r);
+                    q.aodH = r.getClass().getField("aodHeightPx").getInt(r);
+                    q.aodWt = r.getClass().getField("aodWeight").getInt(r);
+                    if (toAodLogs++ < 6) log("AOD: relógio do bloqueio indo para o tamanho do AOD " + q.aodW + "x" + q.aodH + " peso " + q.aodWt + " (era " + Math.round(q.curW) + "x" + Math.round(q.curH) + "), cor sólida");
+                } else if (q.aod && toAodLogs++ < 6) {
+                    log("AOD: relógio de volta ao tamanho do bloqueio, efeitos de volta");
+                }
+                q.aod = to;
+                q.aodAnim = true;
+                q.moving = true;
+                q.lastNt = Float.NaN;
+                box.invalidate();
+                squeeze(box, q);
+            } catch (Throwable t) {
+                if (toAodLogs++ < 6) log("AOD: " + stack(t));
+            }
+        }
+    }
+
     static void aodState(View mine, boolean aod) {
         int vis = aod ? View.INVISIBLE : View.VISIBLE;
         if (mine.getVisibility() == vis) return;
         mine.setVisibility(vis);
         if (mine.getScaleX() != 1f) { mine.setScaleX(1f); mine.setScaleY(1f); }
-        if (aodLogs++ < 8) log("AOD: relógio da extensão " + (aod ? "escondido (o AOD desenha o dele)" : "de volta no bloqueio"));
+        if (aodLogs++ < 8) log("AOD: relógio do bloqueio " + (aod ? "escondido (o AOD mostra o relógio dele)" : "na tela"));
     }
 
     /** A tela está no AOD (sempre ativa): não interativa, com o bloqueio desenhando. */
@@ -389,6 +485,17 @@ final class Clocks {
 
     /** follow=false: relógio parado (cópia da cortina), sem o ajuste às notificações do bloqueio. */
     static View build(Context sys, final boolean follow) throws Exception {
+        return build(sys, follow, false);
+    }
+
+    static final int TAG_AOD = 0x7e1a0e0a;
+
+    /**
+     * aodType: relógio para a tela sempre ativa, montado como o próprio app do AOD monta o dele
+     * (tipo de exibição 1 = AOD): a biblioteca desenha no modo AOD, sem desfoque nem material, e
+     * sem a camada separada dos minutos. Os efeitos da extensão não entram nele.
+     */
+    static View build(Context sys, final boolean follow, final boolean aodType) throws Exception {
         if (Safe.blocked("relogios_hos4")) {
             if (blockedLogs++ < 2) log("relógios do HOS4 desligados pela proteção (o SystemUI caiu em sequência com eles); volta na próxima versão");
             return null;
@@ -421,20 +528,22 @@ final class Clocks {
         Context cx = sysCtx(aod);
         final View hour = (View) clockViewCls.getConstructor(Context.class).newInstance(cx);
         // sem modelo: o próprio controlador do HOS4 lê o modelo escolhido nas configurações
-        clockViewCls.getMethod("init", int.class, boolean.class).invoke(hour, 0, false);
         final FrameLayout box = new Sealed(sys);
+        if (aodType) box.setTag(TAG_AOD, Boolean.TRUE);
         box.addView(hour, new FrameLayout.LayoutParams(-1, -1));
+        clockViewCls.getMethod("init", int.class, boolean.class).invoke(hour, aodType ? 1 : 0, false);
         box.setTag(TAG_HOUR, hour);
         // o All in One é desenhado em duas camadas: horas (esta) e minutos, que o HOS4 monta à parte
         // com o mesmo modelo em "all_in_one_minute", como camada secundária (tipo 64)
-        syncMinute(box, "montagem");
+        if (aodType) rect(box);
+        else syncMinute(box, "montagem");
         // mudanças feitas no editor chegam pelo controlador das horas: a camada dos minutos acompanha
         try {
             Class<?> li = clockViewCls.getClassLoader().loadClass("com.miui.clock.MiuiClockController$MiuiClockInfoListener");
             Object proxy = java.lang.reflect.Proxy.newProxyInstance(li.getClassLoader(), new Class<?>[]{li}, new java.lang.reflect.InvocationHandler() {
                 public Object invoke(Object o, Method m, Object[] a) {
                     final String n = m.getName();
-                    if (n.equals("onClockBeanChange") || n.equals("onMiuiClockInfoChange")) box.post(new Runnable() { public void run() { syncMinute(box, n); } });
+                    if (n.equals("onClockBeanChange") || n.equals("onMiuiClockInfoChange")) box.post(new Runnable() { public void run() { if (aodType) rect(box); else syncMinute(box, n); } });
                     if (n.equals("hashCode")) return System.identityHashCode(o);
                     if (n.equals("equals")) return o == a[0];
                     if (n.equals("toString")) return "Clock4Listener";
@@ -453,7 +562,7 @@ final class Clocks {
                 if (r - l != orr - ol || b - t != ob - ot) v.post(new Runnable() { public void run() { rect(box); } });
             }
         });
-        Fx.attach(box);
+        if (!aodType) Fx.attach(box);
         return box;
     }
 
@@ -468,6 +577,28 @@ final class Clocks {
         // sobrepõe o método oculto ViewGroup.findViewTraversal(int)
         protected View findViewTraversal(int id) { return id == getId() ? this : null; }
         protected View findViewWithTagTraversal(Object tag) { return tag != null && tag.equals(getTag()) ? this : null; }
+
+        /**
+         * O HyperMusicCover chama updateGlassValue em cada filho do relógio para o vidro acompanhar a capa.
+         * Esta caixa (a camada da frente do efeito de profundidade) não tinha o método e ele parava aqui:
+         * repassa para o relógio de dentro.
+         */
+        public void updateGlassValue(Object v) {
+            for (int i = 0; i < getChildCount(); i++) relay(getChildAt(i), v);
+        }
+
+        static void relay(View c, Object v) {
+            for (Class<?> k = c.getClass(); k != null; k = k.getSuperclass()) {
+                for (java.lang.reflect.Method m : k.getDeclaredMethods()) {
+                    if (!"updateGlassValue".equals(m.getName()) || m.getParameterTypes().length != 1) continue;
+                    try {
+                        m.setAccessible(true);
+                        m.invoke(c, v);
+                    } catch (Throwable ignored) {}
+                    return;
+                }
+            }
+        }
     }
 
     static final int TAG_HOUR = 0x7e1a0e02, TAG_MIN = 0x7e1a0e03;
@@ -604,6 +735,8 @@ final class Clocks {
         int spanH = -2;
         float spanTop = Float.NaN, spanBot = Float.NaN;
         float extraTop, extraBot;     // quanto o desenho passa das views (px, no tamanho cheio)
+        boolean aod, aodAnim;         // indo/no AOD (estilo ligado ao bloqueio)
+        int aodW, aodH, aodWt;
     }
 
     static boolean sameF(float a, float b) {
@@ -775,15 +908,23 @@ final class Clocks {
             floorY = 0f;
             if (!q.moving && sameF(nt, q.lastNt)) return;   // nada mudou desde o último quadro
             q.lastNt = nt;
-            String scene = hos4(q, nt, d, calc);
+            String scene;
+            if (q.aod && q.aodH > 0) {
+                // a caminho do AOD: o tamanho/peso que a biblioteca calcula para o AOD ligado ao bloqueio
+                calc[0] = 0f; calc[1] = q.aodW; calc[2] = q.aodH; calc[3] = q.aodWt;
+                scene = "AOD";
+            } else {
+                scene = hos4(q, nt, d, calc);
+            }
             float tY = calc[0], tW = calc[1], tH = calc[2], tWt = calc[3];
-            float k = 0.4f;
+            float k = q.aodAnim ? 0.2f : 0.4f;
             float nh = q.curH + (tH - q.curH) * k, ny = q.curY + (tY - q.curY) * k, nw = q.curW + (tW - q.curW) * k;
             if (Math.abs(tH - nh) < 1f) nh = tH;
             if (Math.abs(tW - nw) < 1f) nw = tW;
             if (Math.abs(tY - ny) < 0.5f) ny = tY;
             boolean moving = nh != tH || ny != tY || nw != tW;
             q.moving = moving;
+            if (!moving) q.aodAnim = false;
             q.targetH = tH;
             // o peso acompanha a altura (mesma fração do caminho)
             q.curWt = Math.abs(tH - q.h0) < 1f ? tWt : q.wt0 + (tWt - q.wt0) * Math.min(1f, Math.abs(nh - q.h0) / Math.abs(tH - q.h0));

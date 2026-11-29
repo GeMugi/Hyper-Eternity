@@ -79,17 +79,18 @@ public final class LibModule {
             LibPatch.Scan s = p.scan(orig);
             if (s.state == LibPatch.Scan.ON && root) {
                 byte[] saved = suRead(DIR + "/orig/" + rel(p));
+                if (saved == null) saved = suRead(UPD + "/orig/" + rel(p));   // ligado direto da pasta de instalação
                 if (saved != null && p.scan(saved).state == LibPatch.Scan.OFF) {
                     orig = saved;
                     s = p.scan(orig);
                 }
             }
             if (s.state != LibPatch.Scan.OFF) {
-                why.append(p.title).append(": ").append(s.state == LibPatch.Scan.ON ? "já está ligada no sistema" : s.detail).append('\n');
+                why.append(p.title).append(": ").append(s.state == LibPatch.Scan.ON ? Tx.t("já está ligada no sistema", "already on in the system") : s.detail).append('\n');
                 continue;
             }
             byte[] np = p.apply(orig);
-            if (np == null) { why.append(p.title).append(": não consegui gerar a cópia\n"); continue; }
+            if (np == null) { why.append(p.title).append(Tx.t(": não consegui gerar a cópia\n", ": could not build the copy\n")); continue; }
             out.add(new Item(p, orig, np));
         }
         return out;
@@ -125,6 +126,9 @@ public final class LibModule {
             "why=\"\"\n" +
             "fp=$(getprop ro.build.fingerprint)\n" +
             "[ \"$fp\" = \"$(cat \"$MODDIR/fingerprint\" 2>/dev/null)\" ] || { ok=0; why=\"versão do sistema mudou\"; }\n" +
+            "cnt=$(cat \"$MODDIR/boot_count\" 2>/dev/null || echo 0)\n" +
+            "cnt=$((cnt+1)); echo $cnt > \"$MODDIR/boot_count\"\n" +
+            "[ $cnt -ge 3 ] && { ok=0; why=\"o sistema não terminou de ligar duas vezes seguidas\"; }\n" +
             "while read -r rel orig new; do\n" +
             "  [ -z \"$rel\" ] && continue\n" +
             "  cur=$(sha256sum \"/$rel\" 2>/dev/null | cut -d' ' -f1)\n" +
@@ -138,6 +142,74 @@ public final class LibModule {
             "  echo \"desligado: $why\" > \"$MODDIR/status\"\n" +
             "  sed -i \"s|^description=.*|description=Desligado sozinho ($why). Abra o Hyper Eternity Relógios para gerar de novo.|\" \"$MODDIR/module.prop\"\n" +
             "fi\n";
+
+    /**
+     * Liga as cópias por cima das originais (bind mount) sem depender do gerenciador montar no boot:
+     * funciona com root temporário e quando o gerenciador de montagem falha. Igual ao do módulo do vidro.
+     */
+    static final String APPLY_SH =
+            "#!/system/bin/sh\n" +
+            "# Hyper Eternity: põe os arquivos de system/ do módulo no lugar dos originais com uma ligação\n" +
+            "# (bind mount), sem depender do gerenciador montar no boot. Serve para root temporário e para\n" +
+            "# gerenciadores de montagem que falham. Se o arquivo já está no lugar, não faz nada.\n" +
+            "#   he_apply.sh boot  -> chamado pelo service.sh; reinicia a interface (zygote) uma vez se ligou algo\n" +
+            "#   he_apply.sh now   -> botão Ação / app; liga e reinicia a interface na hora (sem reiniciar o aparelho)\n" +
+            "MODDIR=${0%/*}\n" +
+            "MODE=${1:-boot}\n" +
+            "if [ -z \"$HE_NS\" ] && command -v nsenter >/dev/null 2>&1; then\n" +
+            "  HE_NS=1 exec nsenter -t 1 -m -- /system/bin/sh \"$0\" \"$@\"\n" +
+            "fi\n" +
+            "ID=$(grep '^id=' \"$MODDIR/module.prop\" | cut -d= -f2)\n" +
+            "FLAG=/dev/.he_applied_$ID\n" +
+            "LOG=$MODDIR/apply.log\n" +
+            "[ -f \"$MODDIR/disable\" ] && { echo \"módulo desligado\"; exit 0; }\n" +
+            "[ -f \"$MODDIR/remove\" ] && { echo \"módulo será removido\"; exit 0; }\n" +
+            "[ -d \"$MODDIR/system\" ] || { echo \"nada para ligar\"; exit 0; }\n" +
+            "changed=0; active=0; miss=0; fail=0\n" +
+            "for src in $(find \"$MODDIR/system\" -type f); do\n" +
+            "  rel=${src#$MODDIR/system/}\n" +
+            "  dst=/system/$rel\n" +
+            "  if [ ! -e \"$dst\" ]; then miss=$((miss+1)); continue; fi\n" +
+            "  if cmp -s \"$src\" \"$dst\"; then active=$((active+1)); continue; fi\n" +
+            "  ctx=$(ls -Z \"$dst\" 2>/dev/null | awk '{print $1}')\n" +
+            "  [ -n \"$ctx\" ] && chcon \"$ctx\" \"$src\" 2>/dev/null\n" +
+            "  chmod 0644 \"$src\"\n" +
+            "  if mount -o bind \"$src\" \"$dst\" 2>/dev/null && cmp -s \"$src\" \"$dst\"; then\n" +
+            "    changed=$((changed+1))\n" +
+            "  else\n" +
+            "    fail=$((fail+1)); echo \"falhou: $dst\" >> \"$LOG\"\n" +
+            "  fi\n" +
+            "done\n" +
+            "echo \"$(date '+%F %T') $MODE: ligados=$changed já-ativos=$active sem-original=$miss falhas=$fail\" >> \"$LOG\"\n" +
+            "echo \"ligados agora: $changed · já ativos: $active · falhas: $fail\"\n" +
+            "restart() {\n" +
+            "  echo \"reiniciando a interface (sem reiniciar o aparelho)…\"\n" +
+            "  touch \"$FLAG\"\n" +
+            "  setprop ctl.restart zygote\n" +
+            "}\n" +
+            "if [ \"$MODE\" = now ]; then\n" +
+            "  [ $((changed+active)) -gt 0 ] && restart\n" +
+            "elif [ $changed -gt 0 ] && [ ! -f \"$FLAG\" ]; then\n" +
+            "  # boot: espera o sistema terminar de ligar (as bibliotecas antigas já foram carregadas) e reinicia a interface uma vez\n" +
+            "  i=0\n" +
+            "  while [ \"$(getprop sys.boot_completed)\" != \"1\" ] && [ $i -lt 180 ]; do sleep 1; i=$((i+1)); done\n" +
+            "  sleep 3\n" +
+            "  restart\n" +
+            "fi\n";
+
+    static final String SERVICE_SH =
+            "#!/system/bin/sh\n" +
+            "MODDIR=${0%/*}\n" +
+            "(\n" +
+            "  i=0; while [ \"$(getprop sys.boot_completed)\" != 1 ] && [ $i -lt 240 ]; do sleep 1; i=$((i+1)); done\n" +
+            "  echo 0 > \"$MODDIR/boot_count\"\n" +
+            "  sh \"$MODDIR/he_apply.sh\" boot\n" +
+            ") &\n";
+
+    static final String ACTION_SH =
+            "#!/system/bin/sh\n" +
+            "MODDIR=${0%/*}\n" +
+            "sh \"$MODDIR/he_apply.sh\" now\n";
 
     /** Monta o zip do módulo. */
     public static void writeZip(List<Item> items, String fingerprint, int versionCode, OutputStream os) throws Exception {
@@ -153,13 +225,17 @@ public final class LibModule {
                 "version=" + versionCode + "\n" +
                 "versionCode=" + versionCode + "\n" +
                 "author=Hyper Eternity Relógios\n" +
-                "description=Gerado neste aparelho a partir das bibliotecas dele: " + names + ". Desliga sozinho se o sistema for atualizado.\n").getBytes("UTF-8"));
+                "description=" + Tx.t("Gerado neste aparelho a partir das bibliotecas dele: " + names + ". Desliga sozinho se o sistema for atualizado.", "Built on this device from its own libraries: " + names + ". Turns itself off if the system is updated.") + "\n").getBytes("UTF-8"));
         put(z, "META-INF/com/google/android/update-binary", UPDATE_BINARY.getBytes("UTF-8"));
         put(z, "META-INF/com/google/android/updater-script", "#MAGISK\n".getBytes("UTF-8"));
         put(z, "post-fs-data.sh", POST_FS_DATA.getBytes("UTF-8"));
+        put(z, "he_apply.sh", APPLY_SH.getBytes("UTF-8"));
+        put(z, "service.sh", SERVICE_SH.getBytes("UTF-8"));
+        put(z, "action.sh", ACTION_SH.getBytes("UTF-8"));
         put(z, "patches.txt", list.toString().getBytes("UTF-8"));
         put(z, "fingerprint", (fingerprint == null ? "" : fingerprint).getBytes("UTF-8"));
         put(z, "customize.sh", ("set_perm \"$MODPATH/post-fs-data.sh\" 0 0 0755\n" +
+                "for s in he_apply.sh service.sh action.sh; do set_perm \"$MODPATH/$s\" 0 0 0755; done\n" +
                 "for f in $(find \"$MODPATH/system\" -type f); do set_perm \"$f\" 0 0 0644 u:object_r:system_lib_file:s0; done\n").getBytes("UTF-8"));
         for (Item it : items) {
             put(z, rel(it.patch), it.patched);
@@ -309,7 +385,18 @@ public final class LibModule {
                 "exit 0");
     }
 
+    /**
+     * Ativa o módulo. Sem reiniciar o aparelho: liga as cópias no lugar e reinicia só a interface
+     * (assim também funciona com root temporário, que se perde ao reiniciar). Para remover, ou se
+     * não houver o que ligar, reinicia de verdade.
+     */
     public static Res reboot() {
-        return su("svc power reboot || reboot");
+        Res r = su("S=" + UPD + "; [ -d $S ] || S=" + DIR + "\n" +
+                "if [ ! -f " + DIR + "/remove ] && [ -f $S/he_apply.sh ]; then\n" +
+                "  OUT=$(sh $S/he_apply.sh now 2>&1); echo \"$OUT\"\n" +
+                "  echo \"$OUT\" | grep -q 'reiniciando a interface' && exit 0\n" +
+                "fi\n" +
+                "svc power reboot || reboot");
+        return r;
     }
 }

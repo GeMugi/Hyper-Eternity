@@ -31,7 +31,10 @@ final class Art {
 
     static final MediaController.Callback cb = new MediaController.Callback() {
         @Override public void onMetadataChanged(MediaMetadata m) { take(m); }
-        @Override public void onPlaybackStateChanged(PlaybackState s) { pick(); }
+        @Override public void onPlaybackStateChanged(PlaybackState s) {
+            pick();
+            for (android.view.View n : new java.util.ArrayList<android.view.View>(Fx.numbers)) n.invalidate();
+        }
     };
 
     static void start(final Context ctx) {

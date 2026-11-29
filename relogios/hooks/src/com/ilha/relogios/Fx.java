@@ -63,16 +63,113 @@ final class Fx {
         XposedBridge.log("[Relógios HOS4] efeitos: " + s);
     }
 
+    /** No AOD (e indo para ele) o relógio fica em cor sólida, sem nenhum efeito, como no HOS4. */
+    static volatile boolean aodMode;
+    static int aodModeLogs;
+
+    static void aodMode(boolean on) {
+        if (aodMode == on) return;
+        aodMode = on;
+        try {
+            if (on) {
+                HxGlass.offAll(); Twin.offAll(); Lens.offAll(); Rim.detachAll();
+                for (View n : new ArrayList<View>(numbers)) if (n.getTag(TAG_BLOOM) != null) libGlassOff(n);
+            }
+            for (View b : new ArrayList<View>(clocks)) solid(b, on);
+            if (!on) refresh();
+            for (View n : new ArrayList<View>(numbers)) {
+                if (!on && glass()) libGlass(n);
+                n.invalidate();
+            }
+        } catch (Throwable t) {
+            if (aodModeLogs++ < 4) log("AOD: " + t);
+        }
+    }
+
+    /** Cor sólida pela própria biblioteca (o mesmo caminho da economia extrema: tira o desfoque). */
+    static void solid(View v, boolean on) {
+        if (v.getClass().getName().endsWith("MiuiClockView")) {
+            try {
+                java.lang.reflect.Field f = v.getClass().getDeclaredField("mMiuiClockController");
+                f.setAccessible(true);
+                Object c = f.get(v);
+                if (c != null) {
+                    if (on) c.getClass().getMethod("clearClockBlur").invoke(c);
+                    c.getClass().getMethod("resetColorOnSuperSaveChange", boolean.class).invoke(c, on);
+                    if (!on) c.getClass().getMethod("updateColor").invoke(c);
+                }
+                // o material que a extensão pôs nos números (mistura/vidro) sai junto
+                if (on) plain(v);
+            } catch (Throwable t) {
+                if (aodModeLogs++ < 4) log("AOD cor sólida: " + t);
+            }
+            // o All in One não limpa o próprio desfoque nesse caminho (clearPassBlur vazio): limpa em
+            // todas as views dele o desfoque do fundo, a mistura, o vidro e os degradês
+            if (on) {
+                int[] n = new int[1];
+                unblur(v, v.getClass().getClassLoader(), n);
+                if (aodModeLogs++ < 6) log("AOD: relógio em cor sólida (" + n[0] + " efeitos tirados)");
+            }
+            return;
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) solid(g.getChildAt(i), on);
+        }
+    }
+
+    static final String[] CLEAR = {"clearContainerPassBlur", "clearGlassBlurContainer", "clearMemberBlendColor",
+            "clearGlassEffectMethod", "clearGradientBlurMethod", "clearDiffEffectMethod", "clearDiffEffectContainer"};
+    static Method[] clearMs;
+
+    static void unblur(View v, ClassLoader cl, int[] n) {
+        try {
+            if (clearMs == null) {
+                Class<?> u = cl.loadClass("com.miui.clock.utils.MiuiBlurUtils");
+                clearMs = new Method[CLEAR.length];
+                for (int i = 0; i < CLEAR.length; i++) {
+                    try { clearMs[i] = u.getMethod(CLEAR[i], View.class); } catch (Throwable ignored) {}
+                }
+            }
+            for (Method m : clearMs) {
+                if (m == null) continue;
+                try { m.invoke(null, v); n[0]++; } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) unblur(g.getChildAt(i), cl, n);
+        }
+        v.invalidate();
+    }
+
+    /** Tira de cada número do relógio a mistura com o fundo desfocado (fica só a cor). */
+    static void plain(View v) {
+        if (tvCls != null && tvCls.isInstance(v)) {
+            try { if (mClearBlend != null) mClearBlend.invoke(null, v); } catch (Throwable ignored) {}
+            try { if (mClearOne != null) mClearOne.invoke(v); } catch (Throwable ignored) {}
+            try { if (mBlurMode != null) mBlurMode.invoke(v, 0); } catch (Throwable ignored) {}
+            libGlassOff(v);
+            v.invalidate();
+            return;
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) plain(g.getChildAt(i));
+        }
+    }
+
     static boolean shading() {
-        return Cfg.fx == WALL || Cfg.fx == DUO || Cfg.fx == HOLO || Cfg.fx == POSTER;
+        return !aodMode && (Cfg.fx == WALL || Cfg.fx == DUO || Cfg.fx == HOLO || Cfg.fx == POSTER);
     }
 
     static boolean glass() {
-        return Cfg.fx == GLASS;
+        return !aodMode && Cfg.fx == GLASS;
     }
 
     static boolean blending() {
-        return Cfg.fxBlend != 0;
+        return !aodMode && Cfg.fxBlend != 0;
     }
 
     static void install(ClassLoader cl) {
@@ -104,12 +201,28 @@ final class Fx {
                 if (m.getName().equals("setClockEffectsContainer")) {
                     XposedBridge.hookMethod(m, new XC_MethodHook() {
                         protected void beforeHookedMethod(MethodHookParam p) {
-                            if (!(blending() || glass()) || mContainer == null || !(p.args[0] instanceof View)) return;
+                            if (!(blending() || glass()) || mContainer == null || !(p.args[0] instanceof View) || Glass.aod(p.args[0], p.args)) return;
                             try {
                                 Object rad = p.args[1];
                                 int[] own = glass() ? rc() : null;
+                                Object sys = rad;
+                                // lib v76: o relógio usa os 42 parâmetros dele e, como no HOS4, o desfoque que o próprio
+                                // relógio pede (a cor do vidro é tratada sobre esse fundo desfocado)
+                                // o Desfoque da página Material › Relógio vale sempre; sem ajuste, o do relógio (lib v76+)
                                 if (own != null && own[10] > 0) rad = Integer.valueOf(own[10]);
+                                else if (glass() && Native.on() && Native.ver >= 76) rad = sys;
+                                // vidro da lib (v56+): fundo pouco desfocado, para a refração ter o que
+                                // entortar (o desfoque padrão do relógio deixa tudo uma mancha lisa)
+                                // ... a menos que o próprio sistema esteja borrando forte o fundo do bloqueio (música tocando,
+                                // fundo desfocado): aí o que está "atrás" de verdade é a tela inicial escondida, e o vidro
+                                // tem que mostrar o mesmo fundo borrado que aparece na tela, como no HyperOS 4
+                                else if (glass() && Native.on() && locked(((View) p.args[0]).getContext()) && !(sys instanceof Integer && (Integer) sys >= 40)) rad = Integer.valueOf(3);
+                                if (radLogs++ < 12) log("desfoque do relógio: sistema " + sys + " -> " + rad);
                                 mContainer.invoke(null, p.args[0], rad, Boolean.FALSE);
+                                // vidro da lib: a cópia do fundo que o shader lê vem reduzida pela Xiaomi (nos cartões
+                                // não aparece, o fundo já é desfocado; no número a refração mostra os pixels grandes).
+                                // Só no relógio: cópia em escala cheia.
+                                if (glass() && Native.on()) fullScale((View) p.args[0]);
                                 p.setResult(null);
                             } catch (Throwable t) {
                                 if (logs++ < 8) log("recipiente: " + t);
@@ -120,15 +233,21 @@ final class Fx {
                 if (m.getName().equals("setClockEffectsView")) {
                     XposedBridge.hookMethod(m, new XC_MethodHook() {
                         protected void beforeHookedMethod(MethodHookParam p) {
-                            if (!(p.args[0] instanceof View) || tvCls == null || !tvCls.isInstance(p.args[0])) return;
+                            if (!(p.args[0] instanceof View) || tvCls == null || !tvCls.isInstance(p.args[0]) || Glass.aod(p.args[0], p.args)) return;
                             View v = (View) p.args[0];
                             try {
                                 if (blending()) {
                                     blend(v, ((Integer) p.args[3]).intValue());
                                     p.setResult(null);
+                                } else if (glass() && HxGlass.on()) {
+                                    // vidro desenhado pela extensão: o número fica sem mistura nenhuma
+                                    numbers.add(v);
+                                    hxPlain(v);
+                                    p.setResult(null);
                                 } else if (glass()) {
                                     numbers.add(v);
                                     libGlass(v);
+                                    if (Native.on()) fullScale(v);
                                     p.setResult(null);
                                 } else if (shading()) {
                                     // pintura: o número fica sem a mistura, para a tinta aparecer como é
@@ -144,17 +263,45 @@ final class Fx {
             }
             XposedBridge.hookMethod(tvCls.getDeclaredMethod("onDraw", Canvas.class), new XC_MethodHook() {
                 protected void afterHookedMethod(MethodHookParam p) {
-                    if (glass()) params((View) p.thisObject, (Canvas) p.args[0]);
+                    if (Glass.aod(p.thisObject, null)) return;
+                    if (glass() && !Twin.on((View) p.thisObject) && !HxGlass.on()) params((View) p.thisObject, (Canvas) p.args[0]);
                 }
 
                 protected void beforeHookedMethod(MethodHookParam p) {
+                    if (Glass.aod(p.thisObject, null)) return;
+                    if (Twin.on((View) p.thisObject)) {
+                        // teste: o número vira a gêmea com o shader só do relógio; o original não desenha
+                        numbers.add((View) p.thisObject);
+                        Twin.sync((View) p.thisObject);
+                        p.setResult(null);
+                        return;
+                    }
                     if (!Lens.states.isEmpty()) Lens.off((View) p.thisObject);
+                    if (glass() && HxGlass.on()) {
+                        View v = (View) p.thisObject;
+                        numbers.add(v);
+                        if (v.getTag(TAG_NOTIF) != null) hxPlain(v);
+                        if (HxGlass.draw(v, (Canvas) p.args[0])) {
+                            p.setResult(null);
+                            return;
+                        }
+                        if (HxGlass.on()) {
+                            // ainda preparando (papel de parede/distância): o número normal por um instante
+                            paint(v);
+                            return;
+                        }
+                    }
                     if (glass()) {
                         View v = (View) p.thisObject;
                         numbers.add(v);
                         if (!Integer.valueOf(glassColor()).equals(v.getTag(TAG_NOTIF))) libGlass(v);
                     }
+                    if (glass() && Native.relief() && Relief.draw((View) p.thisObject, (Canvas) p.args[0])) {
+                        p.setResult(null);
+                        return;
+                    }
                     paint((View) p.thisObject);
+                    if (glass() && !Native.on()) NormalMap.apply((View) p.thisObject);
                 }
             });
             captureEarly();
@@ -190,7 +337,7 @@ final class Fx {
             log("efeito " + Cfg.fx + ", mistura " + Cfg.fxBlend);
             if (Cfg.fx != NONE || Cfg.fxBlend != 0) Safe.touch("efeitos");
         }
-        if (!glass()) { Lens.offAll(); Rim.detachAll(); for (View n : new ArrayList<View>(numbers)) if (n.getTag(TAG_BLOOM) != null) libGlassOff(n); }
+        if (!glass()) { HxGlass.offAll(); Twin.offAll(); Lens.offAll(); Rim.detachAll(); for (View n : new ArrayList<View>(numbers)) if (n.getTag(TAG_BLOOM) != null) libGlassOff(n); }
         for (View b : new ArrayList<View>(clocks)) filter(b);
         for (View n : new ArrayList<View>(numbers)) n.invalidate();
         if (blendChanged || (fxChanged && (shading() || glass() || wasShade))) Clocks.rebuildAll("efeito mudou");
@@ -323,6 +470,7 @@ final class Fx {
     }
 
     static void libGlass(final View v) {
+        if (HxGlass.on()) { if (v.getTag(TAG_NOTIF) != null) hxPlain(v); return; }
         if (!Integer.valueOf(glassColor()).equals(v.getTag(TAG_NOTIF))) notifMaterial(v);
         float[] c = bloomCfg != null ? bloomCfg : LIB_DEFAULT;
         if (v.getTag(TAG_BLOOM_L) == null) {
@@ -424,6 +572,19 @@ final class Fx {
         }
     };
 
+    static Method mScale;
+    static int scaleLogs;
+
+    static void fullScale(View v) {
+        try {
+            if (mScale == null) mScale = View.class.getMethod("setMiBackgroundBlurScaleRatio", float.class);
+            mScale.invoke(v, 0.5f);   // 1.0 fazia um dos números perder o efeito (textura grande demais)
+            if (scaleLogs++ < 3) log("vidro: fundo do relógio em meia escala (" + v.getClass().getSimpleName() + " " + v.getWidth() + "x" + v.getHeight() + ")");
+        } catch (Throwable t) {
+            if (scaleLogs++ < 3) log("vidro: escala do fundo: " + t);
+        }
+    }
+
     /** O app do Hyper Eternity avisa quando um ajuste do material muda: redesenha os números. */
     static void rcListen(Context ctx) {
         if (rcListening) return;
@@ -436,13 +597,59 @@ final class Fx {
                 }
             };
             android.content.IntentFilter f = new android.content.IntentFilter("com.ilha.headsup.MATERIAL");
-            ctx.getApplicationContext().registerReceiver(r, f, Context.RECEIVER_EXPORTED);
+            Context app = ctx.getApplicationContext();
+            if (app == null) { rcListening = false; return; }   // ainda cedo: tenta no próximo desenho
+            app.registerReceiver(r, f, Context.RECEIVER_EXPORTED);
+            // bloqueou / desbloqueou: o fundo do relógio muda de desfoque (leve no bloqueio, o do sistema
+            // na central por cima de apps, onde um fundo nítido de app fica estranho dentro do número)
+            android.content.BroadcastReceiver lk = new android.content.BroadcastReceiver() {
+                public void onReceive(final Context c, android.content.Intent i) {
+                    if (!glass() || !Native.on()) return;
+                    main.postDelayed(new Runnable() {
+                        public void run() {
+                            boolean now = locked(c);
+                            if (lastLocked == null || lastLocked.booleanValue() != now) Clocks.rebuildAll(now ? "bloqueou" : "desbloqueou");
+                        }
+                    }, 300);
+                }
+            };
+            android.content.IntentFilter lf = new android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_OFF);
+            lf.addAction(android.content.Intent.ACTION_USER_PRESENT);
+            lf.addAction(android.content.Intent.ACTION_SCREEN_ON);
+            app.registerReceiver(lk, lf, Context.RECEIVER_EXPORTED);
         } catch (Throwable t) {
             log("aviso dos ajustes do vidro: " + t);
         }
     }
 
+    static Boolean lastLocked;
+
+    static boolean locked(Context c) {
+        boolean r = true;
+        try {
+            android.app.KeyguardManager km = (android.app.KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
+            if (km != null) r = km.isKeyguardLocked();
+        } catch (Throwable ignored) {}
+        lastLocked = r;
+        return r;
+    }
+
+    /** Largura do chanfro do vidro (px), do ajuste "espessura": define até onde a refração entra no número. */
+    static volatile float bevel;
+    /** Largura da lente que o shader do relógio recebe (px): o relevo é desfocado na mesma medida. */
+    static volatile int edgePx = 40;
+    /** Largura mínima da lente pelo tamanho do número (o traço inteiro vira um tubo de vidro). */
+    static volatile float autoEdge;
+
+    static int radLogs;
+
+    /** Os 42 parâmetros do vidro que o relógio entrega para o número sendo desenhado (TimeView.getGlassData). */
+    static float[] cur42;
+    static float curPx = 1f;
+
     static void params(View v, Canvas c) {
+        cur42 = Hx42.of(v);
+        curPx = v.getResources().getDisplayMetrics().density / 2.75f;
         rcListen(v.getContext());
         int[] own = rc();
         if (own != null) {
@@ -451,8 +658,12 @@ final class Fx {
                     rgbOf(231, 17, 90),
                     rgbOf(b8(own[1]), b8(own[3]), b8(own[4] * 2.55f)),
                     rgbOf(b8(own[6]), b8(own[7]), b8(own[8])),
-                    rgbOf(b8(own[5] * 2.55f), b8(own[9] * 2.55f), b8(own[2]))};
+                    rgbOf(b8(own[5] * 2.55f), b8(own[9] * 2.55f), b8(Native.relief() ? Math.max(own[2], autoEdge) : own[2])),
+                    angPx()};
+            if (Native.relief()) rgbo = withMaterial(rgbo);
             drawPx(c, rgbo);
+            bevel = Math.max(1, own[2]);
+            edgePx = Native.relief() ? matEdge() : b8(Math.max(own[2], autoEdge));
             if (pxLogs++ < 2) log("vidro do relógio: ajustes próprios " + rcRaw);
             return;
         }
@@ -470,9 +681,29 @@ final class Fx {
                 rgbOf(231, 17, 90),
                 rgbOf(b8(thick * 0.45f), b8(li), b8((1f - cfg[2]) * 255)),
                 rgbOf(tr * 255 / 31, tg * 255 / 31, tb * 255 / 31),
-                rgbOf(b8(ta / 200f * 255 * 0.5f), b8(cfg[5] * 255), b8(Math.max(8f, edge * 0.4f)))};
+                rgbOf(b8(ta / 200f * 255 * 0.5f), b8(cfg[5] * 255), b8(Native.relief() ? Math.max(Math.max(8f, edge * 0.4f), autoEdge) : Math.max(8f, edge * 0.4f))),
+                angPx()};
+        if (Native.relief()) rgb = withMaterial(rgb);
         drawPx(c, rgb);
+        bevel = Math.max(24f, edge);
+        edgePx = Native.relief() ? matEdge() : b8(Math.max(Math.max(8f, edge * 0.4f), autoEdge));
         if (pxLogs++ < 2) log("vidro da lib: refração " + Math.round(thick * 0.45f) + "px, luz " + Math.round(li) + "%, cor " + Integer.toHexString(rgb[2]) + " " + Math.round(ta) + "%, contorno " + Math.round(cfg[5] * 100) + "% (" + (cfg == LIB_DEFAULT ? "padrão" : "do Hyper Eternity") + ")");
+    }
+
+    /** Ângulo da luz do material avançado (0° = direita, 90° = em cima), igual ao dos cartões. */
+    static int angle() {
+        if (cur42 != null) { int a = Hx42.angle(cur42); if (a >= 0) return a; }
+        rc();
+        if (rcVal != null && rcVal.length >= 12) return ((rcVal[11] % 360) + 360) % 360;
+        float[] cfg = bloomCfg != null ? bloomCfg : LIB_DEFAULT;
+        if (cfg.length > 8 && (cfg[7] != 0f || cfg[8] != 0f)) return ((Math.round((float) Math.toDegrees(Math.atan2(cfg[8], cfg[7]))) % 360) + 360) % 360;
+        return 135;
+    }
+
+    /** 5º pixel: ângulo (R = parte baixa, G = parte alta) e 77 em B, que diz ao shader que o pixel existe. */
+    static int angPx() {
+        int a = angle();
+        return rgbOf(a & 255, a >> 8, 77);
     }
 
     static void drawPx(Canvas c, int[] rgb) {
@@ -489,11 +720,103 @@ final class Fx {
 
     static int rgbOf(int r, int g, int b) { return 0xff000000 | (r << 16) | (g << 8) | b; }
 
+    /**
+     * Vidro do relógio com a mesma deformação das notificações: borda (largura e curva), espessura,
+     * índice de refração, reflexo, luzes e contorno saem do material avançado (os 21 parâmetros lidos
+     * dos cartões). Cor, saturação e o resto ficam de fora. Pixels 5–9; o 9º tem 99 no azul.
+     */
+    /** Ajustes próprios do relógio (página Material › Relógio), empacotados como o vidro das notificações. */
+    static String kRaw;
+    static float[] kVal;
+
+    static float[] clockCfg() {
+        String s = System.getProperty("hyper.eternity.relogio.material");
+        if (s == null || s.isEmpty()) return null;
+        if (!s.equals(kRaw)) {
+            kRaw = s;
+            try {
+                String[] a = s.split(",");
+                float[] v = new float[a.length];
+                for (int i = 0; i < a.length; i++) v[i] = Float.parseFloat(a[i].trim());
+                kVal = v.length >= 21 && v[20] == 8010524f ? v : null;
+            } catch (Throwable t) {
+                kVal = null;
+            }
+        }
+        return kVal;
+    }
+
+    static float[] matCfg() {
+        float[] k = clockCfg();
+        float[] base = k != null ? k : bloomCfg != null ? bloomCfg : LIB_DEFAULT;
+        // o material que o próprio relógio pede (os 42 do HOS4), no mesmo formato das notificações
+        if (cur42 != null) return Hx42.cfg(cur42, base, curPx);
+        return base;
+    }
+
+    static int[] withMaterial(int[] base) {
+        float[] cfg = matCfg();
+        int[] out = java.util.Arrays.copyOf(base, 10);
+        if (out[4] == 0) out[4] = angPx();
+        int d = Math.round(cfg[13]);
+        // largura da borda: a do material, mas nunca maior que meio traço do número (num cartão 90 px
+        // de borda cabem; num traço de ~100 px o vidro inteiro virava borda, com anéis e brilho demais)
+        int me = matEdge();
+        if (me != lastEdgeLog && edgeLogs++ < 10) { lastEdgeLog = me; log("vidro do relógio: lente " + me + "px (pedida " + ((d >> 16) & 255) + "px, traço " + Math.round(Dist.maxD * 2) + "px), curva " + Math.round(((d >> 8) & 255) * 800f / 255f) + "%, espessura " + Math.round((d & 255) * 2f) + "px"); }
+        out[5] = rgbOf(me, (d >> 8) & 255, d & 255);   // D: largura da borda, curva, espessura
+        out[6] = packed(cfg[17]);   // F: alcance do reflexo, força do reflexo, (cantos)
+        out[7] = packed(cfg[18]);   // G: luz principal, luz de retorno, abertura da luz
+        out[8] = packed(cfg[19]);   // K: índice de refração, (brilho de cima), (tinta)
+        out[9] = rgbOf(b8(cfg[5] * 255), b8(Math.max(0.5f, cfg[14]) * 10f), 99);
+        if (Native.on() && Native.ver >= 72) {
+            // lib v72: o relógio roda o material inteiro das notificações (cor, curva de tons, escurecer,
+            // cor de fundo, contraste, luz…): vão todos os pacotes do vidro, como num cartão
+            out = java.util.Arrays.copyOf(out, 17);
+            out[10] = packed(cfg[10]);   // A: saturação, brilho, curva de tons
+            out[11] = packed(cfg[11]);   // B: escurecer, clarear, cor do fundo
+            out[12] = packed(cfg[12]);   // C: contraste, saturação do fundo, brilho do fundo
+            out[13] = packed(cfg[1] >= 1000f ? cfg[1] - 1000f : 0f);   // curva de tons (4 pontos)
+            out[14] = packed(cfg[9]);    // cor própria do vidro
+            out[15] = packed(cfg[16]);   // tom, cor sólida, contraste, escurecer, luz rasante
+            int[] own = rc();
+            int veil = own != null && own.length > 3 ? b8(own[3] * 2.55f) : 0;
+            out[16] = rgbOf(veil, 255, 72);   // véu claro (branco) + marca da v72
+            if (cur42 != null && Native.ver >= 74) {
+                // lib v74: material do HOS4 do jeito do relógio (curva de tons em cinza, luz na direção
+                // dele, sem esmaecer a lente na borda) e os valores que passam da escala dos cartões
+                float[] q = cur42;
+                float dl = (float) Math.sqrt(q[25] * q[25] + q[26] * q[26] + q[27] * q[27]);
+                float lzz = dl > 1e-4f ? Math.max(-1f, Math.min(0f, q[27] / dl)) : -0.8f;
+                out = java.util.Arrays.copyOf(out, 19);
+                out[17] = rgbOf(b8(q[28] * 25f), b8(q[29] * 25f), 74);   // luz principal e oposta (até 10)
+                out[18] = rgbOf(b8((q[34] + 1f) * 127.5f), b8(-lzz * 255f), 74);   // brilho do fundo, altura da luz
+            }
+        }
+        if (matLogs++ == 0) log((clockCfg() != null ? "vidro do relógio: ajustes próprios (borda " : "vidro do relógio: deformação do material das notificações (borda ") + (((int) cfg[13] >> 16) & 255) + "px, " + (cfg == LIB_DEFAULT ? "padrão" : "do Hyper Eternity") + ")");
+        return out;
+    }
+
+    static int matLogs, edgeLogs, lastEdgeLog = -1;
+
+    static int packed(float v) {
+        int i = Math.round(v);
+        return rgbOf((i >> 16) & 255, (i >> 8) & 255, i & 255);
+    }
+
+    static int matEdge() {
+        float[] cfg = matCfg();
+        int e = (Math.round(cfg[13]) >> 16) & 255;
+        // com a distância real (lib v71+): a lente vai até ~90% da meia largura do traço, como no HOS4 (30 px);
+        // sem ela, o limite antigo pela altura do número
+        float cap = Dist.on() && Dist.maxD > 4f ? Dist.maxD * 0.9f : (autoEdge > 0f ? autoEdge : 40f);
+        return Math.max(4, Math.min(e, Math.round(cap)));
+    }
+
     static int b8(float f) { return Math.max(0, Math.min(255, Math.round(f))); }
 
     static int glassColor() {
         int r = 56, g = 60, b = 102;
-        float[] c = bloomCfg;
+        float[] c = clockCfg() != null ? clockCfg() : bloomCfg;
         try {
             if (c != null && c.length >= 21 && c[20] == 8010524f) {
                 int p13 = (int) c[13], p18 = (int) c[18];
@@ -524,7 +847,7 @@ final class Fx {
         guardOn = true;
         XC_MethodHook h = new XC_MethodHook() {
             protected void beforeHookedMethod(MethodHookParam p) {
-                if (applying || !glass() || tvCls == null || !tvCls.isInstance(p.thisObject)) return;
+                if (applying || !glass() || tvCls == null || !tvCls.isInstance(p.thisObject) || Glass.aod(p.thisObject, null)) return;
                 p.setResult(null);
                 if (guardLogs++ < 4) log("vidro: o relógio tentou trocar a mistura de " + Glass.name((View) p.thisObject) + " (" + p.method.getName() + "), mantido o vidro");
             }
@@ -536,6 +859,24 @@ final class Fx {
                 try { XposedBridge.hookMethod(m, h); } catch (Throwable ignored) {}
             }
         }
+    }
+
+    /** Vidro da extensão: tira a mistura (modo 250 ou outra) que o número tenha recebido. */
+    static void hxPlain(View v) {
+        guard();
+        applying = true;
+        try {
+            if (mClearBlend != null) mClearBlend.invoke(null, v);
+            if (mClearOne != null) mClearOne.invoke(v);
+            if (mBlurMode != null) mBlurMode.invoke(v, 0);
+        } catch (Throwable t) {
+            if (logs++ < 8) log("vidro da extensão: mistura: " + t);
+        } finally {
+            applying = false;
+        }
+        v.setTag(TAG_NOTIF, null);
+        v.setTag(TAG_BLOOM, null);
+        v.invalidate();
     }
 
     static void notifMaterial(View v) {

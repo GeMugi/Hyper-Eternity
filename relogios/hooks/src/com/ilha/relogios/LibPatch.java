@@ -56,15 +56,15 @@ public final class LibPatch {
     /** Lê a função na biblioteca (ELF de 64 bits, little-endian) e diz em que estado ela está. */
     public Scan scan(byte[] d) {
         Scan r = new Scan();
-        if (d == null) { r.detail = "biblioteca não encontrada"; return r; }
+        if (d == null) { r.detail = Tx.t("biblioteca não encontrada", "library not found"); return r; }
         r.state = Scan.UNKNOWN;
         try {
             ByteBuffer b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN);
-            if (d.length < 64 || b.getInt(0) != 0x464c457f || d[4] != 2 || d[5] != 1) { r.detail = "não é uma biblioteca arm64"; return r; }
-            if ((b.getShort(0x12) & 0xffff) != 183) { r.detail = "não é arm64"; return r; }
+            if (d.length < 64 || b.getInt(0) != 0x464c457f || d[4] != 2 || d[5] != 1) { r.detail = Tx.t("não é uma biblioteca arm64", "not an arm64 library"); return r; }
+            if ((b.getShort(0x12) & 0xffff) != 183) { r.detail = Tx.t("não é arm64", "not arm64"); return r; }
             long shoff = b.getLong(0x28);
             int shentsize = b.getShort(0x3A) & 0xffff, shnum = b.getShort(0x3C) & 0xffff;
-            if (shoff <= 0 || shentsize < 64 || shoff + (long) shnum * shentsize > d.length) { r.detail = "tabela de seções inválida"; return r; }
+            if (shoff <= 0 || shentsize < 64 || shoff + (long) shnum * shentsize > d.length) { r.detail = Tx.t("tabela de seções inválida", "invalid section table"); return r; }
             byte[] want = symbol.getBytes("US-ASCII");
             long addr = -1;
             for (int i = 0; i < shnum && addr < 0; i++) {
@@ -84,7 +84,7 @@ public final class LibPatch {
                     break;
                 }
             }
-            if (addr <= 0) { r.detail = "função " + symbol + " não existe nesta biblioteca"; return r; }
+            if (addr <= 0) { r.detail = Tx.t("função " + symbol + " não existe nesta biblioteca", "function " + symbol + " is not in this library"); return r; }
             int code = -1;
             for (int j = 0; j < shnum; j++) {
                 int t = (int) (shoff + (long) j * shentsize);
@@ -93,7 +93,7 @@ public final class LibPatch {
                 code = (int) (addr - a + fo);
                 break;
             }
-            if (code < 0 || code + 16 > d.length) { r.detail = "endereço da função fora do arquivo"; return r; }
+            if (code < 0 || code + 16 > d.length) { r.detail = Tx.t("endereço da função fora do arquivo", "function address outside the file"); return r; }
             // aceita só a forma mínima: [bti c | paciasp | nop]* ; mov w0, X ; ret
             int k = 0;
             while (k < 3) {
@@ -102,18 +102,18 @@ public final class LibPatch {
                 else break;
             }
             int ins = b.getInt(code + 4 * k), next = b.getInt(code + 4 * (k + 1));
-            if (next != RET) { r.detail = String.format("função diferente da esperada (%08x %08x)", ins, next); return r; }
+            if (next != RET) { r.detail = String.format(Tx.t("função diferente da esperada (%08x %08x)", "function differs from the expected one (%08x %08x)"), ins, next); return r; }
             r.offset = code + 4 * k;
-            if (ins == on) { r.state = Scan.ON; r.detail = "ligada"; return r; }
+            if (ins == on) { r.state = Scan.ON; r.detail = Tx.t("ligada", "on"); return r; }
             for (int o : off) {
-                if (ins == o) { r.state = Scan.OFF; r.detail = "desligada"; return r; }
+                if (ins == o) { r.state = Scan.OFF; r.detail = Tx.t("desligada", "off"); return r; }
             }
-            r.detail = String.format("instrução inesperada %08x", ins);
+            r.detail = String.format(Tx.t("instrução inesperada %08x", "unexpected instruction %08x"), ins);
             r.offset = -1;
             return r;
         } catch (Throwable t) {
             r.state = Scan.UNKNOWN;
-            r.detail = "erro ao ler: " + t;
+            r.detail = Tx.t("erro ao ler: ", "read error: ") + t;
             return r;
         }
     }

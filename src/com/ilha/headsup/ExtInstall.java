@@ -93,8 +93,9 @@ final class ExtInstall {
 
     static boolean open(Context c) {
         try {
+            // a extensão não tem ícone na tela inicial (desde a 1.9): abre a tela de ajustes dela direto
             Intent i = c.getPackageManager().getLaunchIntentForPackage(PKG);
-            if (i == null) return false;
+            if (i == null) i = new Intent(Intent.ACTION_MAIN).setClassName(PKG, "com.ilha.relogios.ui.MainActivity");
             c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return true;
         } catch (Throwable t) {

@@ -110,6 +110,9 @@ final class Wobble {
 
     /** Vista com a cópia do papel de parede. */
     static final class Layer extends View {
+        /** O HyperMusicCover chama isto em todos os filhos do relógio; o papel de parede não tem vidro. */
+        public void updateGlassValue(Object v) {}
+
         final Paint paint = new Paint();
         RuntimeShader shader;
         Bitmap usedWall, usedMask, usedG;
