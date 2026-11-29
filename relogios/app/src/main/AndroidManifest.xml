@@ -37,6 +37,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
             </intent-filter>
+            <!-- INFO: o "abrir" do LSPosed e do Hyper Eternity acham a tela sem pôr ícone na tela inicial -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.INFO" />
+            </intent-filter>
         </activity>
         <receiver android:name="com.ilha.relogios.SafeReceiver" android:exported="true">
             <intent-filter><action android:name="com.ilha.headsup.relogios.SAFE_OFF" /></intent-filter>

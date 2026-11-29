@@ -33,8 +33,8 @@ android {
         applicationId = "com.ilha.headsup.relogios"
         minSdk = 33
         targetSdk = BuildConfig.TARGET_SDK
-        versionCode = 10
-        versionName = "1.9"
+        versionCode = 11
+        versionName = "1.9.1"
     }
     signingConfigs {
         register("teste") {
