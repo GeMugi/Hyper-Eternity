@@ -52,7 +52,9 @@ object ExtInstall {
     }
 
     fun open(context: Context): Boolean = try {
-        val i = context.packageManager.getLaunchIntentForPackage(PKG) ?: throw IllegalStateException()
+        // a extensão não tem ícone na tela inicial (desde a 1.9): abre a tela de ajustes dela direto
+        val i = context.packageManager.getLaunchIntentForPackage(PKG)
+            ?: Intent(Intent.ACTION_MAIN).setClassName(PKG, "com.ilha.relogios.ui.MainActivity")
         context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         true
     } catch (t: Throwable) {
