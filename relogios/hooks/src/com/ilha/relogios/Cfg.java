@@ -55,7 +55,7 @@ final class Cfg {
         lock = Safe.apply(Keys.LOCK, p.getBoolean(Keys.LOCK, false));
         curtain = Safe.apply(Keys.CURTAIN, p.getBoolean(Keys.CURTAIN, false));
         follow = Safe.apply(Keys.FOLLOW, p.getBoolean(Keys.FOLLOW, false));
-        frost = Safe.apply(Keys.FROST, p.getBoolean(Keys.FROST, false));
+        frost = false;   // vidro fosco removido na 1.9.2 (não funcionava); a chave antiga é ignorada
         try {
             fx = p.getInt(Keys.FX, 0);
             fxBlend = p.getInt(Keys.FX_BLEND, 0);

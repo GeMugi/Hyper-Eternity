@@ -310,7 +310,6 @@ private fun LazyListScope.clocksSection(store: Store, backdrop: LayerBackdrop?, 
         Toggle(store.lock, "No bloqueio", "Quando o modelo escolhido é All in One, o bloqueio mostra o relógio do HyperOS 4.")
         Toggle(store.follow, "Acompanha as notificações", "Encolhe e sobe quando as notificações chegam perto, como no HyperOS 4.")
         Toggle(store.curtain, "Na cortina do Hyper Eternity", "O mesmo relógio na central estilo iOS, com o relógio do bloqueio.")
-        Toggle(store.frost, "Vidro fosco", "Números com vidro (escolhido no editor) ficam foscos, misturados com o fundo. Desligado: cor sólida.")
     }
     section("fx", "Efeitos dos números (teste)", backdrop) {
         CardText(tr("Valem por cima do material escolhido no editor. A mistura usa o fundo desfocado de verdade; os outros pintam os números."))
