@@ -10,4 +10,4 @@ miuix-app/    App de ajustes em miuix (Kotlin/Compose), módulo :ilha compilado 
               Para assinar, crie a sua própria chave (o build.gradle.kts procura teste.jks).
 
 Em src/, Keys.TEST = true liga os diagnósticos e os recursos em experiência
-              (versão de teste); a estável é compilada com false.
+(versão de teste); a estável é compilada com false.
