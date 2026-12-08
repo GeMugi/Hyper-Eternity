@@ -1,1 +1,4 @@
 *.jks
+
+# extensão Relógios: código fica fora do repositório público
+/relogios/
